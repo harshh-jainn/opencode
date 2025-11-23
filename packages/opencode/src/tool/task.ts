@@ -82,7 +82,7 @@ export const TaskTool = Tool.define("task", async () => {
       }
       ctx.abort.addEventListener("abort", cancel)
       using _ = defer(() => ctx.abort.removeEventListener("abort", cancel))
-      using _status = defer(async () => Session.Subagent.setStatus(session.id, "idle"))
+      await using _status = defer(async () => Session.Subagent.setStatus(session.id, "idle"))
       const promptParts = await SessionPrompt.resolvePromptParts(params.prompt)
       const result = await SessionPrompt.prompt({
         messageID,

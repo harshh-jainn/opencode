@@ -40,6 +40,12 @@ export const TaskTool = Tool.define("task", async () => {
           title: params.description + ` (@${agent.name} subagent)`,
         })
       })
+      await Session.Subagent.init({
+        sessionID: session.id,
+        agent: agent.name,
+        description: params.description,
+        prompt: params.prompt,
+      })
       const msg = await MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID })
       if (msg.info.role !== "assistant") throw new Error("Not an assistant message")
 
@@ -76,6 +82,7 @@ export const TaskTool = Tool.define("task", async () => {
       }
       ctx.abort.addEventListener("abort", cancel)
       using _ = defer(() => ctx.abort.removeEventListener("abort", cancel))
+      using _status = defer(async () => Session.Subagent.setStatus(session.id, "idle"))
       const promptParts = await SessionPrompt.resolvePromptParts(params.prompt)
       const result = await SessionPrompt.prompt({
         messageID,
@@ -94,6 +101,7 @@ export const TaskTool = Tool.define("task", async () => {
         parts: promptParts,
       })
       unsub()
+      await Session.Subagent.touch(session.id)
       let all
       all = await Session.messages({ sessionID: session.id })
       all = all.filter((x) => x.info.role === "assistant")

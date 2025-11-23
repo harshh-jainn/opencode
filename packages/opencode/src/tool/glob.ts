@@ -4,6 +4,7 @@ import { Tool } from "./tool"
 import DESCRIPTION from "./glob.txt"
 import { Ripgrep } from "../file/ripgrep"
 import { Instance } from "../project/instance"
+import { Session } from "../session"
 
 export const GlobTool = Tool.define("glob", {
   description: DESCRIPTION,
@@ -16,7 +17,7 @@ export const GlobTool = Tool.define("glob", {
         `The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.`,
       ),
   }),
-  async execute(params) {
+  async execute(params, ctx) {
     let search = params.path ?? Instance.directory
     search = path.isAbsolute(search) ? search : path.resolve(Instance.directory, search)
 
@@ -52,6 +53,11 @@ export const GlobTool = Tool.define("glob", {
         output.push("(Results are truncated. Consider using a more specific path or pattern.)")
       }
     }
+
+    await Session.Subagent.addFiles(
+      ctx.sessionID,
+      files.map((f) => path.relative(Instance.worktree, f.path)),
+    )
 
     return {
       title: path.relative(Instance.worktree, search),

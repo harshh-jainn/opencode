@@ -467,6 +467,7 @@ export namespace SessionPrompt {
         modelID: model.info.id,
         agent,
         system: lastUser.system,
+        sessionID,
       })
       const tools = await resolveTools({
         agent,
@@ -623,6 +624,7 @@ export namespace SessionPrompt {
     agent: Agent.Info
     providerID: string
     modelID: string
+    sessionID: string
   }) {
     let system = SystemPrompt.header(input.providerID)
     system.push(
@@ -637,7 +639,40 @@ export namespace SessionPrompt {
     // max 2 system prompt messages for caching purposes
     const [first, ...rest] = system
     system = [first, rest.join("\n")]
+    const subagentBlock = await resolveSubagentSummary(input.sessionID)
+    if (subagentBlock) system.push(subagentBlock)
     return system
+  }
+
+  async function resolveSubagentSummary(sessionID: string) {
+    const sessions = await Session.Subagent.list(sessionID)
+    const sorted = [...sessions].sort((a, b) => {
+      const current = a.subagent?.lastUsed ?? 0
+      const next = b.subagent?.lastUsed ?? 0
+      return next - current
+    })
+    const limited = sorted.slice(0, 5)
+    if (limited.length === 0) return
+    const rows = limited.map((session, index) => {
+      const meta = session.subagent!
+      const files = meta.files.slice(0, 3)
+      const topics = meta.topics.slice(0, 5)
+      const fileText = files.length > 0 ? files.join(", ") : "none"
+      const topicText = topics.length > 0 ? topics.join(", ") : "none"
+      const domain = meta.domain ?? "general"
+      const focus = meta.summary ?? meta.description
+      const resume = `{"subagent_type": "${meta.agent}", "session_id": "${session.id}"}`
+      return [
+        `${index + 1}. Session ${session.id} (@${meta.agent}) - ${session.title}`,
+        `   - Focus: ${focus}`,
+        `   - Domain: ${domain}`,
+        `   - Files: ${fileText}`,
+        `   - Topics: ${topicText}`,
+        `   - Last Used: ${new Date(meta.lastUsed).toISOString()}`,
+        `   - Resume: Call the task tool with ${resume}`,
+      ].join("\n")
+    })
+    return ["## Active Subagent Sessions", ...rows].join("\n")
   }
 
   async function resolveTools(input: {

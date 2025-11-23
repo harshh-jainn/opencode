@@ -1,9 +1,11 @@
 import z from "zod"
 import { Tool } from "./tool"
 import { Ripgrep } from "../file/ripgrep"
+import path from "path"
 
 import DESCRIPTION from "./grep.txt"
 import { Instance } from "../project/instance"
+import { Session } from "../session"
 
 export const GrepTool = Tool.define("grep", {
   description: DESCRIPTION,
@@ -12,7 +14,7 @@ export const GrepTool = Tool.define("grep", {
     path: z.string().optional().describe("The directory to search in. Defaults to the current working directory."),
     include: z.string().optional().describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
   }),
-  async execute(params) {
+  async execute(params, ctx) {
     if (!params.pattern) {
       throw new Error("pattern is required")
     }
@@ -84,6 +86,11 @@ export const GrepTool = Tool.define("grep", {
         output: "No files found",
       }
     }
+
+    await Session.Subagent.addFiles(
+      ctx.sessionID,
+      Array.from(new Set(finalMatches.map((match) => path.relative(Instance.worktree, match.path)))),
+    )
 
     const outputLines = [`Found ${finalMatches.length} matches`]
 

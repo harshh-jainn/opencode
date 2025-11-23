@@ -28,6 +28,24 @@ export namespace Session {
     return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
   }
 
+  const SubagentMetadata = z
+    .object({
+      agent: z.string(),
+      description: z.string(),
+      domain: z.string().optional(),
+      files: z.array(z.string()),
+      topics: z.array(z.string()),
+      summary: z.string().optional(),
+      status: z.enum(["active", "idle"]),
+      createdAt: z.number(),
+      lastUsed: z.number(),
+      messageCount: z.number(),
+    })
+    .meta({
+      ref: "SubagentMetadata",
+    })
+  export type SubagentMetadata = z.infer<typeof SubagentMetadata>
+
   export function isDefaultTitle(title: string) {
     return new RegExp(
       `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
@@ -68,6 +86,7 @@ export namespace Session {
           diff: z.string().optional(),
         })
         .optional(),
+      subagent: SubagentMetadata.optional(),
     })
     .meta({
       ref: "Session",
@@ -317,6 +336,149 @@ export namespace Session {
     }
     return result
   })
+
+  export namespace Subagent {
+    const STOP_WORDS = new Set([
+      "the",
+      "and",
+      "with",
+      "that",
+      "from",
+      "into",
+      "this",
+      "have",
+      "will",
+      "should",
+      "could",
+      "would",
+      "about",
+      "their",
+      "there",
+      "where",
+      "which",
+      "tasks",
+      "task",
+      "issue",
+      "issues",
+      "feature",
+      "features",
+      "bug",
+      "bugs",
+    ])
+    const IGNORE_SEGMENTS = new Set(["src", "lib", "dist", "build", "packages", "node_modules"])
+    const DOMAIN_MAP: Record<string, string[]> = {
+      authentication: ["auth", "login", "oauth", "jwt", "session"],
+      frontend: ["component", "react", "ui", "page", "route", "view"],
+      database: ["db", "schema", "query", "migration", "model", "prisma", "sql"],
+      api: ["endpoint", "controller", "handler", "request", "router", "api"],
+    }
+
+    export async function init(input: { sessionID: string; agent: string; description: string; prompt: string }) {
+      const now = Date.now()
+      const seeds = topicsFromText([input.description, input.prompt])
+      await update(input.sessionID, (draft) => {
+        if (!draft.subagent) {
+          draft.subagent = {
+            agent: input.agent,
+            description: input.description,
+            domain: undefined,
+            files: [],
+            topics: [],
+            summary: undefined,
+            status: "active",
+            createdAt: now,
+            lastUsed: now,
+            messageCount: 0,
+          }
+        }
+        const meta = draft.subagent
+        meta.agent = input.agent
+        meta.description = input.description
+        meta.status = "active"
+        meta.lastUsed = now
+        meta.topics = mergeLists(meta.topics, seeds, 100)
+        meta.domain = inferDomain(meta.topics)
+      })
+    }
+
+    export async function setStatus(sessionID: string, status: SubagentMetadata["status"]) {
+      await update(sessionID, (draft) => {
+        if (!draft.subagent) return
+        draft.subagent.status = status
+        draft.subagent.lastUsed = Date.now()
+      })
+    }
+
+    export async function touch(sessionID: string) {
+      await update(sessionID, (draft) => {
+        if (!draft.subagent) return
+        draft.subagent.lastUsed = Date.now()
+        draft.subagent.messageCount = draft.subagent.messageCount + 1
+      })
+    }
+
+    export async function addFiles(sessionID: string, files: string[]) {
+      if (files.length === 0) return
+      await update(sessionID, (draft) => {
+        if (!draft.subagent) return
+        const normalized = files.map((file) => file.replace(/\\/g, "/"))
+        draft.subagent.files = mergeLists(draft.subagent.files, normalized, 200)
+        const derivedTopics = normalized.flatMap((file) => topicsFromPath(file))
+        if (derivedTopics.length === 0) return
+        draft.subagent.topics = mergeLists(draft.subagent.topics, derivedTopics, 120)
+        draft.subagent.domain = inferDomain(draft.subagent.topics)
+      })
+    }
+
+    export async function list(parentID: string) {
+      const childrenSessions = await children(parentID)
+      return childrenSessions.filter((session) => !!session.subagent)
+    }
+
+    function mergeLists(current: string[], next: string[], limit: number) {
+      const seen = new Set<string>()
+      const merged = [...next, ...current].filter((value) => {
+        if (!value) return false
+        if (seen.has(value)) return false
+        seen.add(value)
+        return true
+      })
+      return merged.slice(0, limit)
+    }
+
+    function topicsFromText(inputs: string[]) {
+      return inputs
+        .join(" ")
+        .toLowerCase()
+        .replace(/[^a-z0-9/\-_. ]+/g, " ")
+        .split(/\s+/)
+        .map((word) => word.trim())
+        .filter((word) => word.length > 2 && !STOP_WORDS.has(word))
+    }
+
+    function topicsFromPath(file: string) {
+      return file
+        .split(/[\\/]+/)
+        .flatMap((segment) => {
+          const lower = segment.toLowerCase()
+          if (!lower || IGNORE_SEGMENTS.has(lower)) return []
+          const base = lower.replace(/\.[^/.]+$/, "")
+          return base.split(/[-_.]/).filter(Boolean)
+        })
+        .filter((segment) => segment.length > 2 && !STOP_WORDS.has(segment))
+    }
+
+    function inferDomain(topics: string[]) {
+      const ranked = Object.entries(DOMAIN_MAP)
+        .map(([key, values]) => ({
+          key,
+          score: values.reduce((total, word) => (topics.includes(word) ? total + 1 : total), 0),
+        }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score)
+      return ranked[0]?.key
+    }
+  }
 
   export const remove = fn(Identifier.schema("session"), async (sessionID) => {
     const project = Instance.project
